@@ -253,6 +253,11 @@ isolation fails, at its own teardown, saying why.
   afterwards the heads are read back through env.py: a wrong
   `version_locations` otherwise migrates nothing, silently.
 
+- **Rows are committed only into a schema pytest-sqla built.** `sqla_seed` runs
+  under the lock that builds the schema, before any sibling worker can join it,
+  and a seed that fails takes the schema with it. `sqla_schema = none` refuses
+  the setting: that database is the user's.
+
 ### 3. Breaches are errors in the test that caused them
 
 - A root commit (the `commit` listener fired) is IsolationError I1; a guard
@@ -273,8 +278,8 @@ isolation fails, at its own teardown, saying why.
 ### 4. Public API
 
 - Fixtures: `sqla_url`, `sqla_async_url`, `sqla_database_url`,
-  `sqla_async_database_url`, `sqla_metadata`, `sqla_engine_options`,
-  `sqla_session_options`, `sqla_schema`, `sqla_alembic_config`,
+  `sqla_async_database_url`, `sqla_metadata`, `sqla_seed`,
+  `sqla_engine_options`, `sqla_session_options`, `sqla_schema`, `sqla_alembic_config`,
   `sqla_connection`, `sqla_sessionmaker`, `sqla_session`,
   `sqla_async_connection`, `sqla_async_sessionmaker`, `sqla_async_session`.
   `sqla_database_url` and its async twin are what pytest-sqla connects to,
@@ -282,7 +287,7 @@ isolation fails, at its own teardown, saying why.
   fixture whose name starts with `_sqla_` is internal and may change.
 - Options: `--sqla-url`, `--sqla-async-url`, `--sqla-recreate-schema`,
   `--sqla-keep-database`; the `PYTEST_SQLA_URL` and `PYTEST_SQLA_ASYNC_URL`
-  variables; the `sqla_url`, `sqla_async_url`, `sqla_metadata`, `sqla_schema`
+  variables; the `sqla_url`, `sqla_async_url`, `sqla_metadata`, `sqla_seed`, `sqla_schema`
   (`create`, `none` or `alembic`), `sqla_database`, `sqla_lock_timeout`,
   `sqla_alembic_config`, `sqla_alembic_target` and `sqla_alembic_url` ini keys.
   Precedence is command line, then environment, then ini.

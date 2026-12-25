@@ -49,7 +49,7 @@ _LOCK_TIMEOUT_TYPE: Literal["float", "string"] = (
     "float" if pytest.version_tuple >= (8, 4) else "string"
 )
 
-_METADATA_PATH = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*")
+_IMPORT_PATH = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*")
 _DEFAULT_PORTS = {"postgresql": 5432, "mysql": 3306}
 _HEX = re.compile(r"[0-9a-f]{8}")
 # How long a database name may be. PostgreSQL counts bytes and shortens a
@@ -117,6 +117,8 @@ class Settings:
     """The revisions to upgrade to, one ``command.upgrade`` each."""
     alembic_url: str | None = None
     """``sync`` or ``async``, the URL env.py gets; None picks ``sync`` when sqla_url is set."""
+    seed_path: str | None = None
+    """The import path of the function that inserts the rows every test starts with."""
 
     @property
     def configured(self) -> ConfiguredURL | None:
@@ -125,6 +127,12 @@ class Settings:
 
 
 SETTINGS = pytest.StashKey[Settings]()
+
+SEED_WITHOUT_SCHEMA = (
+    "pytest-sqla: sqla_seed commits its rows as pytest-sqla builds the schema, and sqla_schema = "
+    "none builds none: the database is yours, and pytest-sqla does not write to it. Seed it "
+    "before the run, or set sqla_schema = create or alembic."
+)
 
 
 def owner_of(worker: str | None) -> str:
@@ -270,6 +278,12 @@ def add_options(parser: pytest.Parser) -> None:
         default="",
     )
     parser.addini(
+        "sqla_seed",
+        "Import path of a function that inserts rows every test starts with, such as "
+        "'tests.seed:seed'. It gets a Session and runs once, after the tables are created.",
+        default="",
+    )
+    parser.addini(
         "sqla_schema",
         "'create' (default): create and drop the metadata's tables. 'none': no DDL at all. "
         "'alembic': run your Alembic migrations in a database pytest-sqla creates.",
@@ -315,11 +329,12 @@ def read_settings(config: pytest.Config) -> Settings:
         )
     lock_timeout = _lock_timeout(config)
     metadata_path = str(config.getini("sqla_metadata")) or None
-    if metadata_path is not None and not _METADATA_PATH.fullmatch(metadata_path):
+    if metadata_path is not None and not _IMPORT_PATH.fullmatch(metadata_path):
         raise pytest.UsageError(
             "pytest-sqla: sqla_metadata must be an import path like 'app.models:Base', "
             f"got {metadata_path!r}."
         )
+    seed_path = _seed_path(config, schema_mode)
     url = _configured_url(config, URL_ORIGIN)
     async_url = _configured_url(config, ASYNC_URL_ORIGIN)
     if url is not None and async_url is not None:
@@ -346,11 +361,25 @@ def read_settings(config: pytest.Config) -> Settings:
         alembic_targets=tuple(str(config.getini("sqla_alembic_target")).split())
         or (DEFAULT_ALEMBIC_TARGET,),
         alembic_url=_alembic_url(config),
+        seed_path=seed_path,
     )
     _check_database(config, settings)
     _check_memory(settings)
     _check_alembic(settings)
     return settings
+
+
+def _seed_path(config: pytest.Config, schema_mode: str) -> str | None:
+    path = str(config.getini("sqla_seed")) or None
+    if path is None:
+        return None
+    if not _IMPORT_PATH.fullmatch(path):
+        raise pytest.UsageError(
+            f"pytest-sqla: sqla_seed must be an import path like 'tests.seed:seed', got {path!r}."
+        )
+    if schema_mode == "none":
+        raise pytest.UsageError(SEED_WITHOUT_SCHEMA)
+    return path
 
 
 def _database_mode(config: pytest.Config) -> str:
@@ -682,7 +711,7 @@ def _effective(url: URL | None, settings: Settings, owned: Owned | None) -> URL 
     return url
 
 
-def load_metadata(path: str) -> object:
+def load(path: str, setting: str) -> object:
     """Import ``package.module:attribute``, where the attribute may be dotted."""
     module_name, _, attribute = path.partition(":")
     try:
@@ -691,7 +720,7 @@ def load_metadata(path: str) -> object:
             target = getattr(target, name)
     except Exception as error:
         pytest.fail(
-            f"pytest-sqla: cannot import sqla_metadata = {path!r}: {type(error).__name__}: {error}",
+            f"pytest-sqla: cannot import {setting} = {path!r}: {type(error).__name__}: {error}",
             pytrace=False,
         )
     return target

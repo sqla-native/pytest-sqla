@@ -1,4 +1,4 @@
-"""The public surface: fourteen fixtures with docstrings, four exceptions, one version."""
+"""The public surface: sixteen fixtures with docstrings, four exceptions, one version."""
 
 from __future__ import annotations
 
@@ -14,9 +14,11 @@ PUBLIC_FIXTURES = [
     "sqla_database_url",
     "sqla_async_database_url",
     "sqla_metadata",
+    "sqla_seed",
     "sqla_engine_options",
     "sqla_session_options",
     "sqla_schema",
+    "sqla_alembic_config",
     "sqla_connection",
     "sqla_sessionmaker",
     "sqla_session",

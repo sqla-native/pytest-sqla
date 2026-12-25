@@ -27,7 +27,7 @@ from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import SchemaConflictError, _alembic, _asyncio, _config, _database, _schema, _sqlite
+from . import SchemaConflictError, _alembic, _asyncio, _config, _database, _schema, _seed, _sqlite
 from ._asyncio import AsyncState
 from ._config import ASYNC_DRIVERS, SETTINGS, SYNC_DRIVERS, Settings, Targets, render
 from ._engines import async_engine, sync_engine
@@ -192,8 +192,24 @@ def sqla_metadata(request: pytest.FixtureRequest) -> Any:
     path = _settings(request).metadata_path
     if path is None:
         return None
-    found = _config.metadatas(_config.load_metadata(path), f"sqla_metadata = {path!r}")
+    found = _config.metadatas(_config.load(path, "sqla_metadata"), f"sqla_metadata = {path!r}")
     return found[0] if len(found) == 1 else found
+
+
+@pytest.fixture(scope="session")
+def sqla_seed(request: pytest.FixtureRequest) -> Any:
+    """The function that inserts the rows every test starts with, or None.
+
+    Imported on first database use from the ``sqla_seed`` ini key,
+    ``"package.module:function"``. It is a plain function that takes a
+    SQLAlchemy ``Session``, also when only an async driver is configured. It
+    runs once, right after the schema is created or migrated, and its rows are
+    committed: each test sees them, and changes to them roll back with the
+    test. They go when the schema goes. Override the fixture to return the
+    function from Python instead.
+    """
+    path = _settings(request).seed_path
+    return None if path is None else _config.load(path, "sqla_seed")
 
 
 @pytest.fixture(scope="session")
@@ -262,7 +278,10 @@ def sqla_schema(request: pytest.FixtureRequest) -> Iterator[None]:
     """
     __tracebackhide__ = True
     settings = _settings(request)
+    seed = _seed_function(request)
     if settings.schema_mode == "none":
+        if seed is not None:
+            pytest.fail(_config.SEED_WITHOUT_SCHEMA, pytrace=False)
         yield
         return
     targets: Targets = request.getfixturevalue("_sqla_database")
@@ -273,7 +292,7 @@ def sqla_schema(request: pytest.FixtureRequest) -> Iterator[None]:
         _migrate_in_memory(request, targets)
         yield
         return
-    plan = _schema_plan(request, settings, url)
+    plan = _schema_plan(request, settings, url, seed)
     _reported(_schema.prepare, plan)
     yield
     if not targets.disposable:
@@ -293,7 +312,15 @@ def _reported(step: Callable[..., _T], *args: Any) -> _T:
         raise SchemaConflictError(*error.args) from None
 
 
-def _schema_plan(request: pytest.FixtureRequest, settings: Settings, url: URL) -> _schema.Plan:
+def _seed_function(request: pytest.FixtureRequest) -> _seed.Seed | None:
+    path = _settings(request).seed_path
+    described = "the value of the sqla_seed fixture" if path is None else f"sqla_seed = {path!r}"
+    return _seed.checked(request.getfixturevalue("sqla_seed"), described)
+
+
+def _schema_plan(
+    request: pytest.FixtureRequest, settings: Settings, url: URL, seed: _seed.Seed | None
+) -> _schema.Plan:
     value = request.getfixturevalue("sqla_metadata")
     described = "the value of the sqla_metadata fixture"
     metadatas = () if value is None else _config.metadatas(value, described)
@@ -315,6 +342,7 @@ def _schema_plan(request: pytest.FixtureRequest, settings: Settings, url: URL) -
         run_id=settings.run_id,
         worker=settings.worker,
         recreate=settings.recreate_schema,
+        seed=seed,
     )
 
 
@@ -327,7 +355,31 @@ def _migrate_in_memory(request: pytest.FixtureRequest, targets: Targets) -> None
     __tracebackhide__ = True
     if targets.owned is None:
         request.getfixturevalue("_sqla_sqlite_keeper")
-        _reported(_alembic.migrate, _migration(request, targets))
+        _reported(_migrated_and_seeded(request, targets))
+
+
+def _migrated_and_seeded(request: pytest.FixtureRequest, targets: Targets) -> Callable[[], None]:
+    """The whole build of sqla_schema = alembic: the migrations, then the seed."""
+    migrate = functools.partial(_alembic.migrate, _migration(request, targets))
+    seed = _seed_function(request)
+    if seed is None:
+        return migrate
+    url = targets.ddl
+    assert url is not None, "a migration was planned, so there is a URL"
+    plant = functools.partial(
+        _seed.plant_after_migrating,
+        url,
+        request.getfixturevalue("sqla_engine_options"),
+        _settings(request).lock_timeout,
+        seed,
+    )
+
+    def build() -> None:
+        __tracebackhide__ = True
+        migrate()
+        _schema.in_thread(plant)
+
+    return build
 
 
 def _migration(request: pytest.FixtureRequest, targets: Targets) -> _alembic.Migration:
@@ -366,11 +418,7 @@ def _sqla_database(
     if owned is None:
         yield _sqla_urls
         return
-    build = (
-        functools.partial(_alembic.migrate, _migration(request, _sqla_urls))
-        if owned.migrates
-        else None
-    )
+    build = _migrated_and_seeded(request, _sqla_urls) if owned.migrates else None
     _, left_behind = _reported(_database.join, owned, sqla_engine_options, build)
     for line in left_behind:
         _announce(request.config, line)

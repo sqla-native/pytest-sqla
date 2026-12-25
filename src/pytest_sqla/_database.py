@@ -346,7 +346,7 @@ def _join(
 def _build(
     connection: Connection, server: _Server, owned: Owned, build: Callable[[], None]
 ) -> None:
-    """Migrate the database just created; one that fails is dropped again, under the lock.
+    """Migrate and seed the database just created; one that fails is dropped again, under the lock.
 
     Nobody can have joined it yet, and nobody will join it half migrated: a
     worker waiting on the lock finds no database, creates it again, and
@@ -379,8 +379,8 @@ def _discard(
     except DBAPIError as failure:
         server.mark(connection, owned.name, replace(mark, run_id=FAILED_RUN_ID))
         error.add_note(
-            f"pytest-sqla: the migration failed, and {render(owned.url)} could not be dropped "
-            f"afterwards, so it is marked as a failed migration's and no worker will use it. "
+            f"pytest-sqla: building the schema failed, and {render(owned.url)} could not be "
+            "dropped afterwards, so it is marked as a failed build's and no worker will use it. "
             f"Drop it yourself once whatever holds it lets go. The driver reported: {failure.orig}"
         )
 
@@ -485,9 +485,9 @@ def _waited_too_long(owned: Owned, error: DBAPIError | None = None) -> SchemaCon
 def _not_ours(owned: Owned, mark: Mark | None) -> str:
     if mark is not None and mark.run_id == FAILED_RUN_ID:
         return (
-            f"pytest-sqla: the database {render(owned.url)} is what a migration that failed "
-            f"left behind, started {mark.started_at} by {mark.owner}, and could not be dropped. "
-            "pytest-sqla will neither use nor drop it; drop it yourself, then run again."
+            f"pytest-sqla: the database {render(owned.url)} is what a schema build that "
+            f"failed left behind, started {mark.started_at} by {mark.owner}, and could not be "
+            "dropped. pytest-sqla will neither use nor drop it; drop it yourself, then run again."
         )
     whose = (
         "does not carry pytest-sqla's mark"

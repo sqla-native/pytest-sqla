@@ -66,6 +66,50 @@ async def acount(session, model=User):
     return await session.scalar(select(func.count()).select_from(model))
 """
 
+# A seed that counts its calls in a file, so xdist workers share the count.
+SEED = """
+from pathlib import Path
+from models import Note, User
+
+
+def seed(session):
+    with Path("calls.txt").open("a") as calls:
+        calls.write("seeded\\n")
+    ada = User(email="ada@example.com")
+    session.add(ada)
+    session.flush()
+    session.add(Note(user_id=ada.id, body="seeded"))
+"""
+STARTS_SEEDED = """
+import pytest
+from sqlalchemy import delete, select
+from models import Note, User, count
+
+@pytest.mark.parametrize("n", range(3))
+def test_changes_roll_back_to_the_seed(sqla_session, n):
+    assert sqla_session.scalars(select(User.email)).all() == ["ada@example.com"]
+    assert count(sqla_session, Note) == 1
+    sqla_session.execute(delete(Note))
+    sqla_session.add(User(email="bob@example.com"))
+    sqla_session.commit()
+    assert count(sqla_session, Note) == 0
+"""
+
+ASYNC_STARTS_SEEDED = """
+import pytest
+from sqlalchemy import select
+from models import User, acount
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", range(3))
+async def test_changes_roll_back_to_the_seed(sqla_async_session, n):
+    emails = await sqla_async_session.scalars(select(User.email))
+    assert emails.all() == ["ada@example.com"]
+    sqla_async_session.add(User(email="bob@example.com"))
+    await sqla_async_session.commit()
+    assert await acount(sqla_async_session) == 2
+"""
+
 
 class Project:
     """An inner pytest project: an ini file, models, tests, and ways to run them."""
@@ -153,3 +197,7 @@ def sqlite_script(path: Path | str, statements: Iterable[str]) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def seed_calls(project: Project) -> int:
+    return len((project.path / "calls.txt").read_text().splitlines())
