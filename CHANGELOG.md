@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`sqla_seed`, rows every test starts with.** An ini key, or an overridden
+  fixture, names a function that takes a `Session`. It runs once, right after
+  the schema is created or migrated, under the same lock, and its rows are
+  committed: every test sees them, and changes to them roll back with the
+  test. A seed that fails leaves no schema behind. The same plain function
+  serves async-only URLs. With `sqla_schema = none`, where pytest-sqla builds
+  no schema, the setting is refused.
+
+### Changed
+
+- A database whose build failed and that could not be dropped is reported as
+  a failed schema build's, not a failed migration's, because the seed can fail
+  too.
+
 ## [0.1.0] - 2026-11-20
 
 ### Added

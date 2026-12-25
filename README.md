@@ -201,6 +201,7 @@ and under anyio: see
 | `sqla_database_url` | session | config | The URL pytest-sqla connects to, for your own tools: `sqla_url`, or the database `sqla_database` created. |
 | `sqla_async_database_url` | session | config | Its async twin, through `sqla_async_url`'s driver. |
 | `sqla_metadata` | session | config | The metadata to create, from the `sqla_metadata` ini key or an override. |
+| `sqla_seed` | session | config | The function that inserts the rows every test starts with, from the `sqla_seed` ini key or an override. Default None. |
 | `sqla_engine_options` | session | config | Keyword arguments for every engine. Default `{}`. |
 | `sqla_session_options` | session | config | Keyword arguments for the sessionmakers. Default `{}`. |
 | `sqla_schema` | session | config | Creates the tables once, drops them at the end; with `sqla_schema = alembic`, your migrations build them. |
@@ -225,6 +226,7 @@ see each other's writes, and asking for both is an error.
 | Database URL | `--sqla-url` | `PYTEST_SQLA_URL` | `sqla_url` | none |
 | Async URL | `--sqla-async-url` | `PYTEST_SQLA_ASYNC_URL` | `sqla_async_url` | the database URL |
 | Metadata | | | `sqla_metadata = "app.models:Base"` | none |
+| Rows every test starts with | | | `sqla_seed = "tests.seed:seed"` | none |
 | Schema mode | | | `sqla_schema = create`, `none` or `alembic` | `create` |
 | Alembic config file, from the rootdir | | | `sqla_alembic_config` | `alembic.ini` |
 | Alembic revisions to upgrade to | | | `sqla_alembic_target` | `heads` |
@@ -248,7 +250,7 @@ replaces the computed value, as with any pytest fixture.
 - **Only its own variables.** pytest-sqla never reads your application's
   `DATABASE_URL`, so it cannot pick up a database that is not for tests.
 - **Checked before the run.** The URLs, the schema and database modes, the
-  timeout, the shape of `sqla_metadata`, the names `sqla_database` derives
+  timeout, the shapes of `sqla_metadata` and `sqla_seed`, the names `sqla_database` derives
   and whether `sqla_schema = alembic` may migrate the database are checked at
   startup; a bad one stops the run with a usage error that
   never repeats the URL's password.
@@ -333,7 +335,7 @@ run, for example by `alembic upgrade head` in a CI step.
 `create_all`, in a database pytest-sqla creates and drops, or an in-memory
 SQLite one: see [Alembic](#alembic).
 
-**Overriding the `sqla_schema` fixture** replaces all of it. Set
+**Overriding the `sqla_schema` fixture** replaces all of it, `sqla_seed` included. Set
 `sqla_schema = none` as well, so the URL is used exactly as configured, and use
 a file or server database: an in-memory SQLite database exists only inside
 pytest-sqla's own connections. Migrate `sqla_database_url`, the database
@@ -365,6 +367,51 @@ pytest-xdist such an override runs once per worker, so it has to serialise
 itself, unless `sqla_database = worker` gives each worker a database to
 migrate on its own. `sqla_schema = alembic` does all of that for you, and
 checks the result.
+
+## Seed data
+
+`sqla_seed` names a function that inserts the rows every test starts with,
+such as countries, roles or a tenant:
+
+```toml
+[tool.pytest.ini_options]
+sqla_seed = "tests.seed:seed"
+```
+
+```python
+# tests/seed.py
+from app.models import Country
+
+
+def seed(session):
+    session.add_all([Country(code="BR"), Country(code="PT")])
+```
+
+It runs once per schema, right after the tables are created or migrated, and
+its rows are committed. Every test sees them, and a test that changes or
+deletes them is rolled back to them like to anything else. They go when the
+schema goes.
+
+- **A plain function that takes a `Session`**, also when only an async driver
+  is configured: pytest-sqla runs it through that driver. An `async def` is
+  refused. pytest-sqla commits when it returns; it may also call `commit()`
+  and `rollback()` itself.
+- **Once, under pytest-xdist too.** The worker that builds the schema seeds
+  it, under the same lock, so no other worker sees it half seeded. Where each
+  worker has a database of its own, with `sqla_database = worker` or on
+  SQLite, each one is seeded.
+- **All or nothing.** A seed that raises leaves no rows and no schema, and the
+  tests that need the database report its error.
+- **With `sqla_schema = alembic`** it runs after the migrations, so it adds to
+  the rows they insert.
+- **Not with `sqla_schema = none`.** The database is yours then, and
+  pytest-sqla does not commit rows to it. Setting both is an error.
+
+Override the `sqla_seed` fixture to return the function from Python. Load what
+the seed created by a key you chose, such as `code="BR"`: the objects belong
+to the seed's session, which is closed. Letting the database assign the ids is
+safest, because on PostgreSQL an id you write yourself does not advance the
+sequence, and a later insert can then collide with it.
 
 ## A database of its own
 
@@ -450,7 +497,7 @@ so one that fails, or stops half way, leaves nothing that anything uses:
   drops the database again, so a worker that was waiting creates it once
   more, migrates it, and reports the same error itself. One that will not
   drop, such as on MySQL behind a transaction the migration left open, is
-  marked as a failed migration's instead, and every worker refuses it, the
+  marked as a failed build's instead, and every worker refuses it, the
   error saying so. With `run`, raise `sqla_lock_timeout` above the time your
   migrations take, or use `worker`, where each worker migrates a database of
   its own.
@@ -763,6 +810,7 @@ password.
 | | `sqlalchemyseed_session` | override it to return `sqla_session`, and keep `seed` |
 | your conftest | a connection, `begin()`, a session bound to it, `rollback()` at teardown | `sqla_session` or `sqla_connection` |
 | | `create_all` and `drop_all` in a session fixture | `sqla_metadata` |
+| | rows inserted and committed in a session fixture | `sqla_seed` |
 | | a session fixture that drops and recreates the test database | `sqla_database = run` |
 | | `command.upgrade(config, "head")` in a session fixture | `sqla_schema = alembic` |
 
@@ -836,7 +884,7 @@ database next to the container's.
 
 ## Roadmap
 
-Data seeded once per module inside an outer savepoint; rebinding an
+Rows seeded per module; rebinding an
 application's own sessionmaker; factory_boy and polyfactory helpers; a docs
 site.
 

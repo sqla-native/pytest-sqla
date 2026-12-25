@@ -46,6 +46,7 @@ from sqlalchemy.exc import DBAPIError
 from . import SchemaConflictError
 from ._config import owner_of, render
 from ._engines import async_schema_engine, schema_engine
+from ._seed import Seed, plant
 
 MARKER_NAME = "pytest_sqla"
 DATABASE_MARK_NAME = "pytest_sqla_database"
@@ -85,6 +86,7 @@ class Plan:
     run_id: str
     worker: str | None
     recreate: bool
+    seed: Seed | None = None
 
     @property
     def owner(self) -> str:
@@ -166,12 +168,13 @@ def _refuse_foreign_tables(connection: Connection, plan: Plan) -> None:
 
 
 def _build(connection: Connection, plan: Plan, *, create_marker: bool) -> None:
-    """The marker row, then every table. On MySQL a failure undoes it by hand.
+    """The marker row, every table, then the seed. On MySQL a failure undoes it by hand.
 
     PostgreSQL and SQLite roll the whole transaction back, DDL included. MySQL
     commits each DDL statement on its own, so the tables created before the
     failure would stay; they are dropped here (S1 proved none existed before).
-    Other dialects are left to their own transaction.
+    Other dialects are left to their own transaction. BaseException, because the
+    seed is the project's code and may call ``pytest.skip()`` or ``pytest.fail()``.
     """
     try:
         if create_marker:
@@ -186,7 +189,9 @@ def _build(connection: Connection, plan: Plan, *, create_marker: bool) -> None:
         )
         for metadata in plan.metadatas:
             metadata.create_all(connection)
-    except Exception:
+        if plan.seed is not None:
+            plant(connection, plan.seed)
+    except BaseException:
         if connection.dialect.name in _AUTOCOMMITTING_DDL:
             for metadata in reversed(plan.metadatas):
                 metadata.drop_all(connection, checkfirst=True)

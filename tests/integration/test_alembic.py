@@ -460,8 +460,8 @@ def test_a_failed_migrations_database_that_will_not_drop_is_marked_and_refused(
     result.stdout.fnmatch_lines(
         [
             "E * RuntimeError: migration 0002 left a transaction open, then failed",
-            f"E * pytest-sqla: the migration failed, and *{name} could not be dropped "
-            "afterwards, so it is marked as a failed migration's and no worker will use it. "
+            f"E * pytest-sqla: building the schema failed, and *{name} could not be dropped "
+            "afterwards, so it is marked as a failed build's and no worker will use it. "
             "Drop it yourself once whatever holds it lets go. The driver reported: (1205, *",
         ]
     )
@@ -475,7 +475,7 @@ def test_a_failed_migrations_database_that_will_not_drop_is_marked_and_refused(
     sibling.assert_outcomes(errors=1)
     sibling.stdout.fnmatch_lines(
         [
-            f"*SchemaConflictError: pytest-sqla: the database *{name} is what a migration that "
+            f"*SchemaConflictError: pytest-sqla: the database *{name} is what a schema build that "
             "failed left behind, started * by *, and could not be dropped. pytest-sqla will "
             "neither use nor drop it; drop it yourself, then run again."
         ]
